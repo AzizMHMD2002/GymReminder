@@ -1,0 +1,71 @@
+name: GymReminder
+options:
+  bundleIdPrefix: com.abdulaziz
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  GymReminder:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: GymReminder
+      - path: Shared
+    info:
+      path: GymReminder/Info.plist
+      properties:
+        CFBundleDisplayName: Gym Reminder
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSUserNotificationsUsageDescription: "Used to remind you about your scheduled habits."
+    entitlements:
+      path: GymReminder/GymReminder.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.abdulaziz.gymreminder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+    dependencies:
+      - target: GymWidgetExtension
+        embed: true
+
+  GymWidgetExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: GymWidget
+      - path: Shared
+    info:
+      path: GymWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Gym Widget
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: GymWidget/GymWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.abdulaziz.gymreminder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder.widget
+        SKIP_INSTALL: true
