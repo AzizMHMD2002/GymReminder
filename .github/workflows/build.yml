@@ -59,6 +59,29 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
+      - name: Ad-hoc sign with entitlements
+        run: |
+          set -e
+          APP_PATH=$(find build/Build/Products -maxdepth 2 -name "GymReminder.app" -print -quit)
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find GymReminder.app in build output"
+            find build/Build/Products -maxdepth 3
+            exit 1
+          fi
+          EXT_PATH="$APP_PATH/PlugIns/GymWidgetExtension.appex"
+          # xcodebuild left the binaries completely unsigned (CODE_SIGNING_ALLOWED=NO),
+          # so there is no entitlements blob at all for Sideloadly/AltSign to read and
+          # patch at sideload time. Ad-hoc sign (identity "-", no cert/profile needed)
+          # each bundle with its own entitlements file so the App Groups capability is
+          # at least present for Sideloadly to detect and rewrite for the real device.
+          # Sign nested bundles before the outer one, per codesign's usual ordering.
+          codesign --force --deep --sign - --entitlements GymWidget/GymWidget.entitlements "$EXT_PATH"
+          codesign --force --deep --sign - --entitlements GymReminder/GymReminder.entitlements "$APP_PATH"
+          echo "--- Embedded entitlements (app) ---"
+          codesign -d --entitlements :- "$APP_PATH" || true
+          echo "--- Embedded entitlements (widget extension) ---"
+          codesign -d --entitlements :- "$EXT_PATH" || true
+
       - name: Package into IPA (unsigned Payload)
         run: |
           set -e

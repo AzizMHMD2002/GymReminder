@@ -2,44 +2,42 @@ import Foundation
 import UserNotifications
 import WidgetKit
 import AppIntents
-import Security
 
-// Free/personal Apple IDs can't use App Groups when sideloading (Apple strips the
-// entitlement). Keychain Sharing works instead, since it only needs a Team ID,
-// which free accounts do get. iOS resolves the access group without the
-// "$(AppIdentifierPrefix)" part as long as there's only one group entitled, so we
-// just use the bare suffix here; the prefix lives only in the .entitlements file.
-private let keychainGroupSuffix = "com.abdulaziz.gymreminder.shared"
-private let keychainService = "com.abdulaziz.gymreminder.habits"
+// Free/personal Apple IDs can't register a custom App Group ID the normal way.
+// Sideloadly (via AltSign) works around this by rewriting whatever App Group
+// identifier it finds in the app's entitlements, appending the device's Team ID
+// to it, when it re-signs for a free account. That means the ID baked into the
+// binary at build time ("group.com.abdulaziz.gymreminder") is NOT the ID the
+// app actually runs with on-device — the real, patched ID only exists inside
+// the embedded provisioning profile Sideloadly generates at sideload time.
+// So: read it back out of that profile at runtime instead of hardcoding it.
+// Both the app and the widget do this, and since Sideloadly patches the same
+// original group ID the same way for every target in one signing pass, they
+// end up resolving to the same final string and can share a UserDefaults suite.
+private let originalAppGroup = "group.com.abdulaziz.gymreminder"
 
-enum KeychainStore {
-    static func save(_ data: Data) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccessGroup as String: keychainGroupSuffix
-        ]
-        SecItemDelete(query as CFDictionary)
-        var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(attributes as CFDictionary, nil)
+private func resolvedAppGroup() -> String {
+    guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+          let data = try? Data(contentsOf: url),
+          let raw = String(data: data, encoding: .isoLatin1) else {
+        return originalAppGroup
     }
-
-    static func load() -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccessGroup as String: keychainGroupSuffix,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
+    guard let start = raw.range(of: "<?xml"),
+          let end = raw.range(of: "</plist>") else {
+        return originalAppGroup
     }
+    let plistString = String(raw[start.lowerBound..<end.upperBound])
+    guard let plistData = plistString.data(using: .isoLatin1),
+          let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+          let entitlements = plist["Entitlements"] as? [String: Any],
+          let groups = entitlements["com.apple.security.application-groups"] as? [String],
+          let match = groups.first(where: { $0.hasPrefix(originalAppGroup) }) ?? groups.first else {
+        return originalAppGroup
+    }
+    return match
 }
+
+let appGroup = resolvedAppGroup()
 
 struct Habit: Identifiable, Codable, Equatable {
     var id = UUID()
@@ -59,17 +57,18 @@ func dayKey(_ d: Date = .now) -> String {
 
 final class Store: ObservableObject {
     static let shared = Store()
+    private let defaults = UserDefaults(suiteName: appGroup) ?? .standard
     @Published var habits: [Habit] = [] { didSet { save() } }
 
     init() { load() }
 
     func load() {
-        if let data = KeychainStore.load(),
+        if let data = defaults.data(forKey: "habits"),
            let list = try? JSONDecoder().decode([Habit].self, from: data) { habits = list }
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(habits) { KeychainStore.save(data) }
+        if let data = try? JSONEncoder().encode(habits) { defaults.set(data, forKey: "habits") }
         WidgetCenter.shared.reloadAllTimelines()
         schedule()
     }
