@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import AudioToolbox
 
 @main
 struct GymReminderApp: App {
@@ -36,7 +37,9 @@ struct ContentView: View {
                             VStack(spacing: 14) {
                                 ForEach(store.habits) { h in
                                     HabitCard(habit: h, names: names) {
+                                        let wasDone = h.done.contains(dayKey())
                                         store.toggle(h.id.uuidString)
+                                        if !wasDone { AudioServicesPlaySystemSound(1057) } // only on complete, not un-complete
                                     }
                                     .contentShape(Rectangle())
                                     .onTapGesture { editing = h }
@@ -235,30 +238,34 @@ private struct TimeStepper: View {
     @Binding var minute: Int
 
     var body: some View {
-        HStack {
-            stepColumn(value: hour, range: 0...23) { hour = ($0 + 24) % 24 }
-            Text(":").font(.system(size: 34, weight: .bold, design: .rounded)).foregroundStyle(.white)
-            stepColumn(value: minute, range: 0...59) { minute = ($0 + 60) % 60 }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-    }
+        HStack(spacing: 0) {
+            Picker("Hour", selection: $hour) {
+                ForEach(0..<24, id: \.self) { h in
+                    Text(String(format: "%02d", h))
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .tag(h)
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(maxWidth: .infinity)
 
-    @ViewBuilder
-    private func stepColumn(value: Int, range: ClosedRange<Int>, set: @escaping (Int) -> Void) -> some View {
-        VStack(spacing: 6) {
-            Button { set(value + 1) } label: {
-                Image(systemName: "chevron.up").foregroundStyle(Theme.accent)
-            }.buttonStyle(.plain)
-            Text(String(format: "%02d", value))
-                .font(.system(size: 34, weight: .bold, design: .rounded))
+            Text(":")
+                .font(.system(size: 28, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
-                .monospacedDigit()
-            Button { set(value - 1) } label: {
-                Image(systemName: "chevron.down").foregroundStyle(Theme.accent)
-            }.buttonStyle(.plain)
+
+            Picker("Minute", selection: $minute) {
+                ForEach(0..<60, id: \.self) { m in
+                    Text(String(format: "%02d", m))
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .tag(m)
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(maxWidth: .infinity)
         }
-        .frame(width: 70)
+        .frame(height: 140)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
     }
 }
