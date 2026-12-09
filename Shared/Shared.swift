@@ -58,6 +58,36 @@ struct Habit: Identifiable, Codable, Equatable {
     var hour = 18
     var minute = 0
     var done: Set<String> = []  // days completed, "yyyy-MM-dd"
+    var notes: String = ""
+
+    init(id: UUID = UUID(), name: String, days: Set<Int>, hour: Int = 18, minute: Int = 0,
+         done: Set<String> = [], notes: String = "") {
+        self.id = id
+        self.name = name
+        self.days = days
+        self.hour = hour
+        self.minute = minute
+        self.done = done
+        self.notes = notes
+    }
+
+    // Manual decoding, tolerant of missing keys, so adding a new field (like
+    // `notes` just now) never breaks decoding of habits saved by an older
+    // build — a plain synthesized Decodable requires every key to be present
+    // and would silently wipe all stored reminders the first time the schema
+    // changes (ask: it already almost did, for the hour/minute/done fields).
+    enum CodingKeys: String, CodingKey { case id, name, days, hour, minute, done, notes }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        days = try c.decodeIfPresent(Set<Int>.self, forKey: .days) ?? []
+        hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 18
+        minute = try c.decodeIfPresent(Int.self, forKey: .minute) ?? 0
+        done = try c.decodeIfPresent(Set<String>.self, forKey: .done) ?? []
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+    }
 }
 
 func dayKey(_ d: Date = .now) -> String {
@@ -122,9 +152,9 @@ final class Store: ObservableObject {
         habits = snapshot.habits // triggers didSet -> save(), republishing as the app's own
     }
 
-    func toggle(_ id: String) {
+    func toggle(_ id: String, on date: Date = Date()) {
         guard let i = habits.firstIndex(where: { $0.id.uuidString == id }) else { return }
-        let k = dayKey()
+        let k = dayKey(date)
         if habits[i].done.contains(k) { habits[i].done.remove(k) } else { habits[i].done.insert(k) }
     }
 
