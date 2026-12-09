@@ -43,6 +43,22 @@ struct ContentView: View {
         return f.string(from: selectedDate)
     }
 
+    private var selectedWeekdayNum: Int {
+        Calendar.current.component(.weekday, from: selectedDate)
+    }
+
+    // Habits scheduled on whichever day is selected in the week strip —
+    // shown first and prominently. The rest still show underneath (editing
+    // or deleting a habit shouldn't require hunting for the one day it runs
+    // on), just visually secondary.
+    private var scheduledForSelected: [Habit] {
+        store.habits.filter { $0.days.contains(selectedWeekdayNum) }
+    }
+
+    private var otherHabits: [Habit] {
+        store.habits.filter { !$0.days.contains(selectedWeekdayNum) }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
@@ -57,24 +73,33 @@ struct ContentView: View {
                         if store.habits.isEmpty {
                             emptyState
                         } else {
-                            VStack(spacing: 14) {
-                                ForEach(store.habits) { h in
-                                    HabitCard(habit: h, names: names, date: selectedDate, accentHex: accentHex) {
-                                        let wasDone = h.done.contains(dayKey(selectedDate))
-                                        store.toggle(h.id.uuidString, on: selectedDate)
-                                        if !wasDone { AudioServicesPlaySystemSound(1057) } // only on complete, not un-complete
-                                    }
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { editing = h }
-                                    .contextMenu {
-                                        Button("Edit") { editing = h }
-                                        Button("Delete", role: .destructive) {
-                                            if let i = store.habits.firstIndex(where: { $0.id == h.id }) {
-                                                store.delete(at: IndexSet(integer: i))
-                                            }
-                                        }
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(selectedDayLabel == "today" ? "Today" : selectedDayLabel.capitalized)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.textSecondary)
+
+                                if scheduledForSelected.isEmpty {
+                                    Text("Nothing scheduled for \(selectedDayLabel).")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .padding(.vertical, 8)
+                                } else {
+                                    VStack(spacing: 14) {
+                                        ForEach(scheduledForSelected) { h in habitRow(h) }
                                     }
                                 }
+                            }
+
+                            if !otherHabits.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Other reminders")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(Theme.textSecondary)
+                                    VStack(spacing: 14) {
+                                        ForEach(otherHabits) { h in habitRow(h) }
+                                    }
+                                }
+                                .opacity(0.6)
                             }
                         }
                     }
@@ -134,6 +159,25 @@ struct ContentView: View {
         .padding(.top, 8)
     }
 
+    @ViewBuilder
+    private func habitRow(_ h: Habit) -> some View {
+        HabitCard(habit: h, names: names, date: selectedDate, accentHex: accentHex) {
+            let wasDone = h.done.contains(dayKey(selectedDate))
+            store.toggle(h.id.uuidString, on: selectedDate)
+            if !wasDone { AudioServicesPlaySystemSound(1057) } // only on complete, not un-complete
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { editing = h }
+        .contextMenu {
+            Button("Edit") { editing = h }
+            Button("Delete", role: .destructive) {
+                if let i = store.habits.firstIndex(where: { $0.id == h.id }) {
+                    store.delete(at: IndexSet(integer: i))
+                }
+            }
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "bell.badge")
@@ -172,24 +216,24 @@ private struct WeekStrip: View {
                 let allDone = !scheduled.isEmpty && doneCount == scheduled.count
 
                 Button {
-                    selected = date
+                    withAnimation(.easeOut(duration: 0.15)) { selected = date }
                 } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         Text(dayLetters[idx])
-                            .font(.caption2.bold())
+                            .font(.caption.bold())
                             .foregroundStyle(isSelected ? .black : Theme.textSecondary)
                         Text("\(Calendar.current.component(.day, from: date))")
-                            .font(.subheadline.bold())
+                            .font(.title3.bold())
                             .foregroundStyle(isSelected ? .black : .white)
                         Circle()
                             .fill(allDone ? (isSelected ? Color.black : accent) : Color.clear)
-                            .frame(width: 5, height: 5)
+                            .frame(width: 6, height: 6)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(isSelected ? accent : Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.vertical, 16)
+                    .background(isSelected ? accent : Theme.card, in: RoundedRectangle(cornerRadius: 16))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14)
+                        RoundedRectangle(cornerRadius: 16)
                             .stroke(isToday && !isSelected ? accent : Color.clear, lineWidth: 1.5)
                     )
                 }
