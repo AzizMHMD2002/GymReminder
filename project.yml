@@ -35,8 +35,8 @@ targets:
     entitlements:
       path: GymReminder/GymReminder.entitlements
       properties:
-        com.apple.security.application-groups:
-          - group.com.abdulaziz.gymreminder
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.abdulaziz.gymreminder.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder
@@ -63,8 +63,8 @@ targets:
     entitlements:
       path: GymWidget/GymWidget.entitlements
       properties:
-        com.apple.security.application-groups:
-          - group.com.abdulaziz.gymreminder
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)com.abdulaziz.gymreminder.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder.widget
