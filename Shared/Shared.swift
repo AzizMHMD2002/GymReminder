@@ -4,30 +4,27 @@ import WidgetKit
 import AppIntents
 import Security
 
-// App Groups turned out to be a dead end for a free Apple ID: it's not just
-// that the entitlement wasn't being embedded (that part's fixed now — CI
-// ad-hoc signs so Sideloadly has something to read) — Apple's developer
-// portal itself refuses to enable the "App Groups" capability on an App ID
-// under a free/personal-team account at all, paid Program membership only.
-// No signing tool can route around a server-side restriction like that.
+// Both App Groups and Keychain Sharing turned out to be dead ends for a free
+// Apple ID through Sideloadly: in both cases the custom entitlement never
+// actually came through on-device, even after fixing CI to embed it. With
+// Keychain specifically, SecItemAdd/SecItemCopyMatching using a custom
+// kSecAttrAccessGroup the app isn't really entitled for fails silently
+// (we weren't checking the OSStatus), which is why reminders stopped
+// persisting even inside the app itself, not just in the widget.
 //
-// Keychain Sharing doesn't have that problem: it only needs the Team ID,
-// which free accounts do get, with no separate capability to enable. So we
-// share data through the keychain instead of UserDefaults/App Groups.
-// iOS resolves kSecAttrAccessGroup without the "$(AppIdentifierPrefix)" part
-// as long as there's only one keychain-access-group entitled, so the bare
-// suffix below keeps working whatever Team ID Sideloadly ends up signing
-// with — the prefix substitution happens only inside the .entitlements file
-// at sign time, not in this string.
-private let keychainGroupSuffix = "com.abdulaziz.gymreminder.shared"
-private let keychainService = "com.abdulaziz.gymreminder.habits"
+// So: store with plain UserDefaults.standard, which needs no entitlement at
+// all and always works for the app's own data. This guarantees the app
+// itself is reliable again. It does NOT give the widget extension access to
+// this data (separate process/container), since that's exactly what the
+// above entitlements were for and neither survived resigning — see Claude's
+// message for the options on how to handle the widget from here.
+private let keychainService = "com.abdulaziz.gymreminder.habits.unused" // kept for reference, no longer used
 
 enum KeychainStore {
     static func save(_ data: Data) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccessGroup as String: keychainGroupSuffix
+            kSecAttrService as String: keychainService
         ]
         SecItemDelete(query as CFDictionary)
         var attributes = query
@@ -40,7 +37,6 @@ enum KeychainStore {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccessGroup as String: keychainGroupSuffix,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
