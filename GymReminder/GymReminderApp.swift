@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import AudioToolbox
+import AVFoundation
 
 @main
 struct GymReminderApp: App {
@@ -17,6 +18,7 @@ struct ContentView: View {
     @State private var editing: Habit?
     @State private var isNew = false
     @State private var showSettings = false
+    @State private var showManage = false
     @State private var selectedDate = Date()
     @AppStorage("accentHex") private var accentHex: String = Theme.defaultAccentHex
     private let names = Calendar.current.shortWeekdaySymbols
@@ -32,8 +34,12 @@ struct ContentView: View {
         return (0..<7).map { cal.date(byAdding: .day, value: $0, to: startOfWeek)! }
     }
 
+    private var visibleHabits: [Habit] {
+        store.habits.filter { !$0.archived }
+    }
+
     private var doneForSelectedCount: Int {
-        store.habits.filter { $0.done.contains(dayKey(selectedDate)) }.count
+        visibleHabits.filter { $0.done.contains(dayKey(selectedDate)) }.count
     }
 
     private var selectedDayLabel: String {
@@ -52,11 +58,11 @@ struct ContentView: View {
     // or deleting a habit shouldn't require hunting for the one day it runs
     // on), just visually secondary.
     private var scheduledForSelected: [Habit] {
-        store.habits.filter { $0.days.contains(selectedWeekdayNum) }
+        visibleHabits.filter { $0.days.contains(selectedWeekdayNum) }
     }
 
     private var otherHabits: [Habit] {
-        store.habits.filter { !$0.days.contains(selectedWeekdayNum) }
+        visibleHabits.filter { !$0.days.contains(selectedWeekdayNum) }
     }
 
     var body: some View {
@@ -68,9 +74,9 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         header
 
-                        WeekStrip(dates: weekDates, selected: $selectedDate, habits: store.habits, accent: accent)
+                        WeekStrip(dates: weekDates, selected: $selectedDate, habits: visibleHabits, accent: accent)
 
-                        if store.habits.isEmpty {
+                        if visibleHabits.isEmpty {
                             emptyState
                         } else {
                             VStack(alignment: .leading, spacing: 10) {
@@ -129,6 +135,9 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 AppearanceSettings()
             }
+            .sheet(isPresented: $showManage) {
+                ManageRemindersView()
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -139,12 +148,22 @@ struct ContentView: View {
                 Text("Hey Aziz")
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
-                Text(store.habits.isEmpty ? "Let's set up your first reminder" :
-                     "\(doneForSelectedCount) of \(store.habits.count) done \(selectedDayLabel)")
+                Text(visibleHabits.isEmpty ? "Let's set up your first reminder" :
+                     "\(doneForSelectedCount) of \(visibleHabits.count) done \(selectedDayLabel)")
                     .font(.subheadline)
                     .foregroundStyle(Theme.textSecondary)
             }
             Spacer()
+            Button {
+                showManage = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.card, in: Circle())
+            }
+            .buttonStyle(.plain)
             Button {
                 showSettings = true
             } label: {
@@ -295,8 +314,10 @@ private struct HabitCard: View {
 
     private var scheduleLine: String {
         let days = habit.days.sorted().map { String(names[$0 - 1].prefix(3)) }.joined(separator: " · ")
-        let time = String(format: "%02d:%02d", habit.hour, habit.minute)
-        return "\(days) · \(time)"
+        let times = habit.times.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
+            .map { String(format: "%02d:%02d", $0.hour, $0.minute) }
+            .joined(separator: ", ")
+        return "\(days) · \(times)"
     }
 }
 
@@ -361,8 +382,41 @@ struct HabitEditor: View {
                         }
 
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("TIME").font(.caption.bold()).foregroundStyle(Theme.textSecondary)
-                            TimeStepper(hour: $habit.hour, minute: $habit.minute)
+                            HStack {
+                                Text("TIMES").font(.caption.bold()).foregroundStyle(Theme.textSecondary)
+                                Spacer()
+                                Button {
+                                    habit.times.append(HabitTime(hour: 18, minute: 0))
+                                } label: {
+                                    Label("Add time", systemImage: "plus.circle.fill")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            ForEach(Array(habit.times.enumerated()), id: \.element.id) { idx, _ in
+                                HStack(spacing: 10) {
+                                    TimeStepper(
+                                        hour: Binding(get: { habit.times[idx].hour }, set: { habit.times[idx].hour = $0 }),
+                                        minute: Binding(get: { habit.times[idx].minute }, set: { habit.times[idx].minute = $0 })
+                                    )
+                                    if habit.times.count > 1 {
+                                        Button {
+                                            habit.times.remove(at: idx)
+                                        } label: {
+                                            Image(systemName: "minus.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(.red.opacity(0.85))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("SOUND").font(.caption.bold()).foregroundStyle(Theme.textSecondary)
+                            SoundPicker(soundFile: $habit.soundFile, accent: accent)
                         }
 
                         Button {
@@ -428,6 +482,123 @@ private struct TimeStepper: View {
         }
         .frame(height: 140)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+// Horizontal row of sound choices for a reminder's notification. Tapping one
+// selects it and plays a short preview so you can hear it before saving.
+private struct SoundPicker: View {
+    @Binding var soundFile: String?
+    let accent: Color
+    @State private var player: AVAudioPlayer?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(HabitSound.options, id: \.label) { option in
+                    let selected = soundFile == option.file
+                    Button {
+                        soundFile = option.file
+                        preview(option.file)
+                    } label: {
+                        Text(option.label)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(selected ? .black : .white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(selected ? accent : Theme.card, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func preview(_ file: String?) {
+        guard let file else {
+            AudioServicesPlaySystemSound(1007)
+            return
+        }
+        let name = (file as NSString).deletingPathExtension
+        let ext = (file as NSString).pathExtension
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext) else { return }
+        player = try? AVAudioPlayer(contentsOf: url)
+        player?.play()
+    }
+}
+
+// Reorder (drag active or archived reminders independently) and archive
+// (hide a reminder from the home screen and its notifications without
+// losing its history) in one place.
+private struct ManageRemindersView: View {
+    @ObservedObject private var store = Store.shared
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("accentHex") private var accentHex: String = Theme.defaultAccentHex
+    private var accent: Color { Color(hex: accentHex) }
+
+    private var active: [Habit] { store.habits.filter { !$0.archived } }
+    private var archivedHabits: [Habit] { store.habits.filter { $0.archived } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Active — drag to reorder") {
+                    if active.isEmpty {
+                        Text("No active reminders.")
+                            .foregroundStyle(Theme.textSecondary)
+                            .listRowBackground(Theme.card)
+                    } else {
+                        ForEach(active) { h in row(h) }
+                            .onMove { from, to in store.move(fromOffsets: from, toOffset: to, archived: false) }
+                    }
+                }
+
+                if !archivedHabits.isEmpty {
+                    Section("Archived") {
+                        ForEach(archivedHabits) { h in row(h) }
+                            .onMove { from, to in store.move(fromOffsets: from, toOffset: to, archived: true) }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Manage Reminders")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.tint(accent)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func row(_ h: Habit) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(h.name).foregroundStyle(.white).font(.subheadline.bold())
+                Text(summary(h)).font(.caption).foregroundStyle(Theme.textSecondary)
+            }
+            Spacer()
+            Button {
+                store.setArchived(h.id, archived: !h.archived)
+            } label: {
+                Image(systemName: h.archived ? "arrow.uturn.backward.circle" : "archivebox")
+                    .foregroundStyle(accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .listRowBackground(Theme.card)
+    }
+
+    private func summary(_ h: Habit) -> String {
+        let names = Calendar.current.shortWeekdaySymbols
+        let days = h.days.sorted().map { String(names[$0 - 1].prefix(3)) }.joined(separator: " · ")
+        let times = h.times.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
+            .map { String(format: "%02d:%02d", $0.hour, $0.minute) }.joined(separator: ", ")
+        return "\(days) · \(times)"
     }
 }
 

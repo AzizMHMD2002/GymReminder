@@ -51,42 +51,87 @@ enum KeychainStore {
     }
 }
 
+struct HabitTime: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var hour: Int
+    var minute: Int
+}
+
+// The sound files are tiny generated tones bundled with the app (see
+// GymReminder/Sounds/*.wav); `nil` means "use the system default sound".
+enum HabitSound {
+    static let options: [(label: String, file: String?)] = [
+        ("Default", nil),
+        ("Chime", "tone_chime.wav"),
+        ("Bell", "tone_bell.wav"),
+        ("Ping", "tone_ping.wav"),
+        ("Buzz", "tone_buzz.wav"),
+    ]
+}
+
 struct Habit: Identifiable, Codable, Equatable {
     var id = UUID()
     var name: String
-    var days: Set<Int>          // 1 = Sunday ... 7 = Saturday
-    var hour = 18
-    var minute = 0
-    var done: Set<String> = []  // days completed, "yyyy-MM-dd"
+    var days: Set<Int>              // 1 = Sunday ... 7 = Saturday
+    var times: [HabitTime] = [HabitTime(hour: 18, minute: 0)]
+    var done: Set<String> = []      // days completed, "yyyy-MM-dd"
     var notes: String = ""
+    var archived: Bool = false
+    var soundFile: String? = nil    // nil = default system sound
 
-    init(id: UUID = UUID(), name: String, days: Set<Int>, hour: Int = 18, minute: Int = 0,
-         done: Set<String> = [], notes: String = "") {
+    init(id: UUID = UUID(), name: String, days: Set<Int>,
+         times: [HabitTime] = [HabitTime(hour: 18, minute: 0)],
+         done: Set<String> = [], notes: String = "", archived: Bool = false,
+         soundFile: String? = nil) {
         self.id = id
         self.name = name
         self.days = days
-        self.hour = hour
-        self.minute = minute
+        self.times = times.isEmpty ? [HabitTime(hour: 18, minute: 0)] : times
         self.done = done
         self.notes = notes
+        self.archived = archived
+        self.soundFile = soundFile
     }
 
-    // Manual decoding, tolerant of missing keys, so adding a new field (like
-    // `notes` just now) never breaks decoding of habits saved by an older
-    // build — a plain synthesized Decodable requires every key to be present
-    // and would silently wipe all stored reminders the first time the schema
-    // changes (ask: it already almost did, for the hour/minute/done fields).
-    enum CodingKeys: String, CodingKey { case id, name, days, hour, minute, done, notes }
+    // Manual, tolerant Codable so adding a field never breaks decoding of
+    // habits saved by an older build (a plain synthesized Decodable requires
+    // every key to be present and would silently wipe all stored reminders
+    // the moment the schema changes — it already nearly did once).
+    // `legacyHour`/`legacyMinute` read the single hour/minute a pre-"times"
+    // build saved, so upgrading doesn't lose anyone's existing reminder time.
+    enum CodingKeys: String, CodingKey {
+        case id, name, days, times, done, notes, archived, soundFile
+        case legacyHour = "hour", legacyMinute = "minute"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         days = try c.decodeIfPresent(Set<Int>.self, forKey: .days) ?? []
-        hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 18
-        minute = try c.decodeIfPresent(Int.self, forKey: .minute) ?? 0
+        if let decodedTimes = try c.decodeIfPresent([HabitTime].self, forKey: .times), !decodedTimes.isEmpty {
+            times = decodedTimes
+        } else {
+            let legacyHour = try c.decodeIfPresent(Int.self, forKey: .legacyHour) ?? 18
+            let legacyMinute = try c.decodeIfPresent(Int.self, forKey: .legacyMinute) ?? 0
+            times = [HabitTime(hour: legacyHour, minute: legacyMinute)]
+        }
         done = try c.decodeIfPresent(Set<String>.self, forKey: .done) ?? []
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        soundFile = try c.decodeIfPresent(String.self, forKey: .soundFile)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(days, forKey: .days)
+        try c.encode(times, forKey: .times)
+        try c.encode(done, forKey: .done)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(archived, forKey: .archived)
+        try c.encodeIfPresent(soundFile, forKey: .soundFile)
     }
 }
 
@@ -171,24 +216,94 @@ final class Store: ObservableObject {
         habits.remove(atOffsets: offsets)
     }
 
+    func setArchived(_ id: UUID, archived: Bool) {
+        guard let i = habits.firstIndex(where: { $0.id == id }) else { return }
+        habits[i].archived = archived
+    }
+
+    // Reorders within just the active-or-archived group the caller asks
+    // for, leaving the other group's relative order untouched — so
+    // reordering your active reminders never shuffles archived ones (or
+    // vice versa) even though they share one underlying array.
+    func move(fromOffsets: IndexSet, toOffset: Int, archived: Bool) {
+        var group = habits.filter { $0.archived == archived }
+        group.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        var iterator = group.makeIterator()
+        habits = habits.map { $0.archived == archived ? (iterator.next() ?? $0) : $0 }
+    }
+
     func requestAuthorization() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = NotificationDelegate.shared
+        let done = UNNotificationAction(identifier: "MARK_DONE", title: "Mark Done", options: [])
+        let snooze = UNNotificationAction(identifier: "SNOOZE_10", title: "Snooze 10 min", options: [])
+        let category = UNNotificationCategory(identifier: "HABIT_REMINDER", actions: [done, snooze],
+                                               intentIdentifiers: [], options: [])
+        center.setNotificationCategories([category])
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
     func schedule() {
         let c = UNUserNotificationCenter.current()
         c.removeAllPendingNotificationRequests()
-        for h in habits {
+        for h in habits where !h.archived {
             for d in h.days {
-                let content = UNMutableNotificationContent()
-                content.title = h.name
-                content.body = "Time for it! Open the app to mark it done."
-                content.sound = .default
-                var comp = DateComponents()
-                comp.weekday = d; comp.hour = h.hour; comp.minute = h.minute
-                let trigger = UNCalendarNotificationTrigger(dateMatching: comp, repeats: true)
-                c.add(UNNotificationRequest(identifier: "\(h.id)-\(d)", content: content, trigger: trigger))
+                for t in h.times {
+                    let content = UNMutableNotificationContent()
+                    content.title = h.name
+                    content.body = "Time for it! Open the app to mark it done."
+                    content.sound = soundValue(for: h.soundFile)
+                    content.categoryIdentifier = "HABIT_REMINDER"
+                    content.userInfo = ["habitID": h.id.uuidString]
+                    var comp = DateComponents()
+                    comp.weekday = d; comp.hour = t.hour; comp.minute = t.minute
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: comp, repeats: true)
+                    c.add(UNNotificationRequest(identifier: "\(h.id)-\(d)-\(t.id)", content: content, trigger: trigger))
+                }
             }
+        }
+    }
+}
+
+func soundValue(for file: String?) -> UNNotificationSound {
+    guard let file else { return .default }
+    return UNNotificationSound(named: UNNotificationSoundName(file))
+}
+
+// Handles the "Mark Done" / "Snooze 10 min" actions on a reminder
+// notification, and makes sure a banner + sound still show while the app is
+// open (iOS suppresses both by default in the foreground unless a delegate
+// says otherwise).
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .badge])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                 withCompletionHandler completionHandler: @escaping () -> Void) {
+        defer { completionHandler() }
+        let content = response.notification.request.content
+        guard let habitID = content.userInfo["habitID"] as? String else { return }
+
+        switch response.actionIdentifier {
+        case "MARK_DONE":
+            Store.shared.toggle(habitID)
+        case "SNOOZE_10":
+            let snoozed = UNMutableNotificationContent()
+            snoozed.title = content.title
+            snoozed.body = content.body
+            snoozed.sound = content.sound
+            snoozed.categoryIdentifier = content.categoryIdentifier
+            snoozed.userInfo = content.userInfo
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 600, repeats: false)
+            let request = UNNotificationRequest(identifier: "\(habitID)-snooze-\(UUID().uuidString)",
+                                                 content: snoozed, trigger: trigger)
+            UNUserNotificationCenter.current().add(request)
+        default:
+            break
         }
     }
 }
