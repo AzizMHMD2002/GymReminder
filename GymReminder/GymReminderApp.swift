@@ -19,6 +19,9 @@ struct ContentView: View {
     @State private var isNew = false
     @State private var showSettings = false
     @State private var showManage = false
+    @State private var showQuickAdd = false
+    @State private var quickDraft: Habit?
+    @State private var pendingQuickDraft: Habit?
     @State private var selectedDate = Date()
     @AppStorage("accentHex") private var accentHex: String = Theme.defaultAccentHex
     private let names = Calendar.current.shortWeekdaySymbols
@@ -138,6 +141,19 @@ struct ContentView: View {
             .sheet(isPresented: $showManage) {
                 ManageRemindersView()
             }
+            .sheet(isPresented: $showQuickAdd, onDismiss: {
+                if let draft = pendingQuickDraft {
+                    pendingQuickDraft = nil
+                    quickDraft = draft
+                }
+            }) {
+                QuickAddSheet(accent: accent) { draft in
+                    pendingQuickDraft = draft
+                }
+            }
+            .sheet(item: $quickDraft) { h in
+                HabitEditor(habit: h) { new in store.add(new) }
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -154,6 +170,16 @@ struct ContentView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             Spacer()
+            Button {
+                showQuickAdd = true
+            } label: {
+                Image(systemName: "wand.and.stars")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.card, in: Circle())
+            }
+            .buttonStyle(.plain)
             Button {
                 showManage = true
             } label: {
@@ -318,6 +344,75 @@ private struct HabitCard: View {
             .map { String(format: "%02d:%02d", $0.hour, $0.minute) }
             .joined(separator: ", ")
         return "\(days) · \(times)"
+    }
+}
+
+// A single text field that gets parsed (on-device, no network and no API
+// key involved) into a draft reminder — name, days and time — which then
+// opens in the normal editor so anything the parser missed or misread is a
+// one-tap fix before it's ever saved.
+private struct QuickAddSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    let accent: Color
+    let onCreate: (Habit) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Type it like you'd say it")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.textSecondary)
+
+                    ZStack(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text("e.g. \"remind me to stretch every weekday at 7am\"")
+                                .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 22)
+                        }
+                        TextEditor(text: $text)
+                            .scrollContentBackground(.hidden)
+                            .foregroundStyle(.white)
+                            .padding(10)
+                            .frame(height: 110)
+                    }
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+
+                    Text("I'll pull out the name, days and time — you still get to double-check everything before it's saved.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+
+                    Spacer()
+
+                    Button {
+                        let draft = ReminderParser.parse(text)
+                        onCreate(draft)
+                        dismiss()
+                    } label: {
+                        Text("Continue")
+                            .font(.headline)
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(16)
+                            .background(accent, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
+                }
+                .padding(20)
+            }
+            .navigationTitle("Quick Add")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.tint(accent)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 

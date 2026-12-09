@@ -135,6 +135,108 @@ struct Habit: Identifiable, Codable, Equatable {
     }
 }
 
+// A lightweight on-device parser (no network call, no API key, nothing to
+// pay for or wait on) that turns a typed sentence like "remind me to
+// stretch every weekday at 7am" into a draft Habit. It's deliberately
+// simple pattern-matching rather than a true language model, which is
+// fine because the result always opens in the normal editor afterward —
+// anything it gets wrong (or can't find) is a one-tap fix there rather
+// than a silent mistake.
+enum ReminderParser {
+    private static let dayNames: [(name: String, num: Int)] = [
+        ("sunday", 1), ("monday", 2), ("tuesday", 3), ("wednesday", 4),
+        ("thursday", 5), ("friday", 6), ("saturday", 7),
+    ]
+
+    private static let namedTimes: [(word: String, hour: Int, minute: Int)] = [
+        ("noon", 12, 0), ("midnight", 0, 0),
+        ("morning", 9, 0), ("afternoon", 15, 0),
+        ("evening", 18, 0), ("night", 21, 0),
+    ]
+
+    static func parse(_ raw: String) -> Habit {
+        var text = raw.lowercased()
+
+        for lead in ["please remind me to ", "remind me to ", "remind me that ",
+                     "remind me ", "reminder to ", "reminder: ", "i need to ", "i want to "] {
+            if text.hasPrefix(lead) {
+                text.removeFirst(lead.count)
+                break
+            }
+        }
+
+        // --- days ---
+        var days: Set<Int> = []
+
+        if text.contains("every day") || text.contains("everyday") || text.contains("daily") {
+            days = [1, 2, 3, 4, 5, 6, 7]
+            for token in ["every day", "everyday", "daily"] {
+                text = text.replacingOccurrences(of: token, with: "")
+            }
+        }
+        if text.contains("weekend") {
+            days.formUnion([1, 7])
+            text = text.replacingOccurrences(of: "weekends", with: "")
+            text = text.replacingOccurrences(of: "weekend", with: "")
+        }
+        if text.contains("weekday") {
+            days.formUnion([2, 3, 4, 5, 6])
+            text = text.replacingOccurrences(of: "weekdays", with: "")
+            text = text.replacingOccurrences(of: "weekday", with: "")
+        }
+        for (word, num) in dayNames where text.contains(word) {
+            days.insert(num)
+            text = text.replacingOccurrences(of: word + "s", with: "")
+            text = text.replacingOccurrences(of: word, with: "")
+        }
+        if days.isEmpty { days = [1, 2, 3, 4, 5, 6, 7] } // no day mentioned: default to every day
+
+        // --- time ---
+        var hour = 18
+        var minute = 0
+        var matchedTimeRange: NSRange?
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        if let regex = try? NSRegularExpression(pattern: #"\b([01]?\d|2[0-3])(:([0-5]\d))?\s*(am|pm)\b"#),
+           let m = regex.firstMatch(in: text, range: fullRange) {
+            var h = Int(ns.substring(with: m.range(at: 1))) ?? 18
+            let min = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
+            let suffix = ns.substring(with: m.range(at: 4))
+            if suffix == "pm" && h != 12 { h += 12 }
+            if suffix == "am" && h == 12 { h = 0 }
+            hour = h; minute = min
+            matchedTimeRange = m.range(at: 0)
+        } else if let regex = try? NSRegularExpression(pattern: #"\bat\s+([01]?\d|2[0-3])(:([0-5]\d))?\b"#),
+                  let m = regex.firstMatch(in: text, range: fullRange) {
+            hour = Int(ns.substring(with: m.range(at: 1))) ?? 18
+            minute = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
+            matchedTimeRange = m.range(at: 0)
+        } else {
+            for (word, h, m) in namedTimes where text.contains(word) {
+                hour = h; minute = m
+                text = text.replacingOccurrences(of: word, with: "")
+                break
+            }
+        }
+
+        if let range = matchedTimeRange, let swiftRange = Range(range, in: text) {
+            text.removeSubrange(swiftRange)
+        }
+
+        // --- whatever's left becomes the name ---
+        let stopwords: Set<String> = ["every", "each", "on", "at"]
+        let words = text.split(separator: " ")
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty && !stopwords.contains($0) }
+        var name = words.joined(separator: " ")
+        if name.isEmpty { name = "New Reminder" }
+        name = name.prefix(1).uppercased() + name.dropFirst()
+
+        return Habit(name: name, days: days, times: [HabitTime(hour: hour, minute: minute)])
+    }
+}
+
 func dayKey(_ d: Date = .now) -> String {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
