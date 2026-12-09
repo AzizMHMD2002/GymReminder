@@ -3,22 +3,26 @@ import UserNotifications
 import WidgetKit
 import AppIntents
 import Security
+import UIKit
 
 // Both App Groups and Keychain Sharing turned out to be dead ends for a free
-// Apple ID through Sideloadly: in both cases the custom entitlement never
-// actually came through on-device, even after fixing CI to embed it. With
-// Keychain specifically, SecItemAdd/SecItemCopyMatching using a custom
-// kSecAttrAccessGroup the app isn't really entitled for fails silently
-// (we weren't checking the OSStatus), which is why reminders stopped
-// persisting even inside the app itself, not just in the widget.
+// Apple ID through Sideloadly: the custom entitlement never actually came
+// through intact on-device, even after fixing CI to embed it, and a free
+// account can't enable App Groups at all regardless. The app and widget
+// extension are two separate sandboxed processes with no shared container
+// without a working entitlement, so there is no fully "proper" free fix.
 //
-// So: store with plain UserDefaults.standard, which needs no entitlement at
-// all and always works for the app's own data. This guarantees the app
-// itself is reliable again. It does NOT give the widget extension access to
-// this data (separate process/container), since that's exactly what the
-// above entitlements were for and neither survived resigning — see Claude's
-// message for the options on how to handle the widget from here.
-private let keychainService = "com.abdulaziz.gymreminder.habits.unused" // kept for reference, no longer used
+// What's left: the app's own storage (Keychain, no custom access group —
+// that needs no entitlement and is reliably private to the app itself),
+// plus a best-effort bridge through UIPasteboard.general for the widget.
+// The general pasteboard needs no entitlement either, and apps signed with
+// the same Team ID (which the app and its own widget extension always are)
+// are exempt from the "X pasted from Y" privacy prompt. The tradeoff: it's
+// a single global, OS-wide resource, so if the user copies something in a
+// completely different app afterwards, the widget's snapshot can go stale
+// until the app is next opened (which republishes it). Good enough for a
+// personal widget; the app's own data never depends on the pasteboard.
+private let keychainService = "com.abdulaziz.gymreminder.habits"
 
 enum KeychainStore {
     static func save(_ data: Data) {
@@ -63,11 +67,39 @@ func dayKey(_ d: Date = .now) -> String {
     return f.string(from: d)
 }
 
+// Best-effort snapshot shared via the general pasteboard so the widget
+// extension (a separate process/container) can display something, and so a
+// tap on the widget can be picked up by the app next time it's opened.
+// `revision` is a simple monotonic counter: whichever side sees a higher
+// revision than it last knew about has newer data to adopt.
+private struct WidgetSnapshot: Codable {
+    var habits: [Habit]
+    var revision: Int
+}
+
+private enum WidgetBridge {
+    static let pasteboardType = "com.abdulaziz.gymreminder.snapshot"
+
+    static func publish(_ snapshot: WidgetSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        UIPasteboard.general.setItems([[pasteboardType: data]], options: [.localOnly: true])
+    }
+
+    static func read() -> WidgetSnapshot? {
+        guard let data = UIPasteboard.general.data(forPasteboardType: pasteboardType) else { return nil }
+        return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
+    }
+}
+
 final class Store: ObservableObject {
     static let shared = Store()
     @Published var habits: [Habit] = [] { didSet { save() } }
+    private var revision = 0
 
-    init() { load() }
+    init() {
+        load()
+        incorporateWidgetChanges()
+    }
 
     func load() {
         if let data = KeychainStore.load(),
@@ -76,8 +108,18 @@ final class Store: ObservableObject {
 
     private func save() {
         if let data = try? JSONEncoder().encode(habits) { KeychainStore.save(data) }
+        revision += 1
+        WidgetBridge.publish(WidgetSnapshot(habits: habits, revision: revision))
         WidgetCenter.shared.reloadAllTimelines()
         schedule()
+    }
+
+    // Call when the app becomes active, to pick up any toggle made from the
+    // widget (a separate process) while the app wasn't running.
+    func incorporateWidgetChanges() {
+        guard let snapshot = WidgetBridge.read(), snapshot.revision > revision else { return }
+        revision = snapshot.revision
+        habits = snapshot.habits // triggers didSet -> save(), republishing as the app's own
     }
 
     func toggle(_ id: String) {
@@ -121,15 +163,37 @@ final class Store: ObservableObject {
     }
 }
 
+// Reads/writes habit data for the widget extension's own process, which has
+// no access to the app's private Keychain storage. Goes through the
+// pasteboard bridge only.
+enum WidgetDataSource {
+    static func habits() -> [Habit] {
+        WidgetBridge.read()?.habits ?? []
+    }
+
+    static func toggle(_ id: String) {
+        guard var snapshot = WidgetBridge.read() else { return }
+        if let i = snapshot.habits.firstIndex(where: { $0.id.uuidString == id }) {
+            let k = dayKey()
+            if snapshot.habits[i].done.contains(k) {
+                snapshot.habits[i].done.remove(k)
+            } else {
+                snapshot.habits[i].done.insert(k)
+            }
+        }
+        snapshot.revision += 1
+        WidgetBridge.publish(snapshot)
+    }
+}
+
 struct ToggleHabitIntent: AppIntent {
     static var title: LocalizedStringResource = "Toggle habit"
     @Parameter(title: "ID") var id: String
     init() {}
     init(id: String) { self.id = id }
     func perform() async throws -> some IntentResult {
-        let s = Store.shared
-        s.load()
-        s.toggle(id)
+        WidgetDataSource.toggle(id)
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }

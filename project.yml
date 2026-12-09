@@ -32,11 +32,6 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSUserNotificationsUsageDescription: "Used to remind you about your scheduled habits."
-    entitlements:
-      path: GymReminder/GymReminder.entitlements
-      properties:
-        keychain-access-groups:
-          - $(AppIdentifierPrefix)com.abdulaziz.gymreminder.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder
@@ -61,11 +56,6 @@ targets:
         CFBundleVersion: "1"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    entitlements:
-      path: GymWidget/GymWidget.entitlements
-      properties:
-        keychain-access-groups:
-          - $(AppIdentifierPrefix)com.abdulaziz.gymreminder.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abdulaziz.gymreminder.widget

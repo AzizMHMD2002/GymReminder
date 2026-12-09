@@ -24,9 +24,11 @@ struct GymWidgetProvider: TimelineProvider {
     }
 
     private func todaysHabits() -> [Habit] {
-        Store.shared.load()
+        // The widget extension is a separate process from the app with no
+        // access to its private storage, so it reads the best-effort
+        // pasteboard snapshot instead of Store.shared.
         let weekday = Calendar.current.component(.weekday, from: .now) // 1 = Sunday
-        return Store.shared.habits.filter { $0.days.contains(weekday) }
+        return WidgetDataSource.habits().filter { $0.days.contains(weekday) }
     }
 }
 
