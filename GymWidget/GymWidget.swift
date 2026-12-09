@@ -34,19 +34,26 @@ struct GymWidgetEntryView: View {
     var entry: GymWidgetProvider.Entry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Today").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("TODAY")
+                .font(.caption2.bold())
+                .foregroundStyle(Theme.accent)
             if entry.habits.isEmpty {
-                Text("Nothing scheduled").font(.subheadline)
+                Spacer()
+                Text("Nothing scheduled")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
                 Spacer()
             } else {
                 ForEach(entry.habits.prefix(3)) { h in
                     let done = h.done.contains(dayKey(entry.date))
                     Button(intent: ToggleHabitIntent(id: h.id.uuidString)) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(done ? Theme.accent : Theme.textSecondary)
                             Text(h.name)
                                 .strikethrough(done)
+                                .foregroundStyle(done ? Theme.textSecondary : .white)
                                 .font(.subheadline)
                                 .lineLimit(1)
                             Spacer()
@@ -57,7 +64,7 @@ struct GymWidgetEntryView: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(12)
+        .padding(14)
     }
 }
 
@@ -67,7 +74,7 @@ struct GymWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: GymWidgetProvider()) { entry in
             GymWidgetEntryView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
+                .containerBackground(Theme.background, for: .widget)
         }
         .configurationDisplayName("Today's Reminders")
         .description("Shows and lets you check off today's habits.")
