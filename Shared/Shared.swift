@@ -143,10 +143,22 @@ struct Habit: Identifiable, Codable, Equatable {
 // anything it gets wrong (or can't find) is a one-tap fix there rather
 // than a silent mistake.
 enum ReminderParser {
-    private static let dayNames: [(name: String, num: Int)] = [
-        ("sunday", 1), ("monday", 2), ("tuesday", 3), ("wednesday", 4),
-        ("thursday", 5), ("friday", 6), ("saturday", 7),
+    // Full day names plus common abbreviations, each mapped to its weekday
+    // number (1 = Sunday ... 7 = Saturday, matching Habit.days). Longer and
+    // shorter forms can coexist safely because every match below is done
+    // with \b...\b word boundaries, so "tue" never matches inside "tuesday".
+    private static let dayAliases: [(word: String, num: Int)] = [
+        ("sunday", 1), ("sun", 1),
+        ("monday", 2), ("mon", 2),
+        ("tuesday", 3), ("tue", 3), ("tues", 3),
+        ("wednesday", 4), ("wed", 4), ("weds", 4),
+        ("thursday", 5), ("thu", 5), ("thur", 5), ("thurs", 5),
+        ("friday", 6), ("fri", 6),
+        ("saturday", 7), ("sat", 7),
     ]
+    private static let dayNumByWord: [String: Int] =
+        Dictionary(uniqueKeysWithValues: dayAliases.map { ($0.word, $0.num) })
+    private static let dayWordPattern = dayAliases.map { $0.word }.joined(separator: "|")
 
     private static let namedTimes: [(word: String, hour: Int, minute: Int)] = [
         ("noon", 12, 0), ("midnight", 0, 0),
@@ -154,15 +166,32 @@ enum ReminderParser {
         ("evening", 18, 0), ("night", 21, 0),
     ]
 
+    private static let leadIns = [
+        "please remind me to ", "please remind me that ", "please remind me ",
+        "remind me to ", "remind me that ", "remind me ", "remind to ",
+        "reminder to ", "reminder that ", "reminder: ",
+        "set a reminder to ", "set a reminder that ", "set a reminder for ",
+        "add a reminder to ", "add a reminder for ",
+        "create a reminder to ", "create a reminder for ",
+        "don't forget to ", "dont forget to ",
+        "note to self to ", "note to self: ", "note to self ",
+        "i need to ", "i want to ", "i should ", "i have to ", "make sure i ",
+    ]
+
+    private static let stopwords: Set<String> = ["every", "each", "on", "at", "please", "thanks"]
+
     static func parse(_ raw: String) -> Habit {
         var text = raw.lowercased()
 
-        for lead in ["please remind me to ", "remind me to ", "remind me that ",
-                     "remind me ", "reminder to ", "reminder: ", "i need to ", "i want to "] {
-            if text.hasPrefix(lead) {
-                text.removeFirst(lead.count)
-                break
-            }
+        // Normalize list separators ("mon, wed, fri" / "mon & fri" / "mon/fri")
+        // to plain spaces/"and" so the day-word scan below sees every item.
+        for sep in [",", "/", "&"] {
+            text = text.replacingOccurrences(of: sep, with: " and ")
+        }
+
+        for lead in leadIns where text.hasPrefix(lead) {
+            text.removeFirst(lead.count)
+            break
         }
 
         // --- days ---
@@ -184,48 +213,100 @@ enum ReminderParser {
             text = text.replacingOccurrences(of: "weekdays", with: "")
             text = text.replacingOccurrences(of: "weekday", with: "")
         }
-        for (word, num) in dayNames where text.contains(word) {
-            days.insert(num)
-            text = text.replacingOccurrences(of: word + "s", with: "")
-            text = text.replacingOccurrences(of: word, with: "")
+
+        // Day ranges, e.g. "monday to friday", "mon-fri", "tue through thu".
+        if let regex = try? NSRegularExpression(
+            pattern: #"\b(\#(dayWordPattern))\b\s*(?:to|through|until|-|–)\s*\b(\#(dayWordPattern))\b"#
+        ) {
+            let matches = allMatches(regex, in: text)
+            var consumed: [NSRange] = []
+            let ns = text as NSString
+            for m in matches {
+                let w1 = ns.substring(with: m.range(at: 1))
+                let w2 = ns.substring(with: m.range(at: 2))
+                guard let start = dayNumByWord[w1], let end = dayNumByWord[w2] else { continue }
+                if start <= end {
+                    days.formUnion(start...end)
+                } else {
+                    days.formUnion(start...7)
+                    days.formUnion(1...end)
+                }
+                consumed.append(m.range(at: 0))
+            }
+            text = removing(consumed, from: text)
         }
+
+        // Whatever single day names/abbreviations are left (ranges above already
+        // consumed theirs, so they won't be double-counted here).
+        if let regex = try? NSRegularExpression(pattern: #"\b(\#(dayWordPattern))\b"#) {
+            let matches = allMatches(regex, in: text)
+            var consumed: [NSRange] = []
+            let ns = text as NSString
+            for m in matches {
+                let w = ns.substring(with: m.range(at: 1))
+                if let num = dayNumByWord[w] { days.insert(num) }
+                consumed.append(m.range(at: 0))
+            }
+            text = removing(consumed, from: text)
+        }
+
         if days.isEmpty { days = [1, 2, 3, 4, 5, 6, 7] } // no day mentioned: default to every day
 
-        // --- time ---
-        var hour = 18
-        var minute = 0
-        var matchedTimeRange: NSRange?
-        let ns = text as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
+        // --- times --- (collects every time mentioned, so "at 8am and 8pm"
+        // or "morning and evening" become two reminder times, not just one)
+        var times: [HabitTime] = []
 
-        if let regex = try? NSRegularExpression(pattern: #"\b([01]?\d|2[0-3])(:([0-5]\d))?\s*(am|pm)\b"#),
-           let m = regex.firstMatch(in: text, range: fullRange) {
-            var h = Int(ns.substring(with: m.range(at: 1))) ?? 18
-            let min = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
-            let suffix = ns.substring(with: m.range(at: 4))
-            if suffix == "pm" && h != 12 { h += 12 }
-            if suffix == "am" && h == 12 { h = 0 }
-            hour = h; minute = min
-            matchedTimeRange = m.range(at: 0)
-        } else if let regex = try? NSRegularExpression(pattern: #"\bat\s+([01]?\d|2[0-3])(:([0-5]\d))?\b"#),
-                  let m = regex.firstMatch(in: text, range: fullRange) {
-            hour = Int(ns.substring(with: m.range(at: 1))) ?? 18
-            minute = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
-            matchedTimeRange = m.range(at: 0)
-        } else {
+        if let regex = try? NSRegularExpression(pattern: #"\b([01]?\d|2[0-3])(:([0-5]\d))?\s*(am|pm)\b"#) {
+            let matches = allMatches(regex, in: text)
+            var consumed: [NSRange] = []
+            let ns = text as NSString
+            for m in matches {
+                var h = Int(ns.substring(with: m.range(at: 1))) ?? 18
+                let min = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
+                let suffix = ns.substring(with: m.range(at: 4))
+                if suffix == "pm" && h != 12 { h += 12 }
+                if suffix == "am" && h == 12 { h = 0 }
+                times.append(HabitTime(hour: h, minute: min))
+                consumed.append(m.range(at: 0))
+            }
+            text = removing(consumed, from: text)
+        }
+
+        if times.isEmpty, let regex = try? NSRegularExpression(pattern: #"\b([01]?\d|2[0-3])\s*o.?clock\b"#) {
+            let matches = allMatches(regex, in: text)
+            var consumed: [NSRange] = []
+            let ns = text as NSString
+            for m in matches {
+                let h = Int(ns.substring(with: m.range(at: 1))) ?? 18
+                times.append(HabitTime(hour: h, minute: 0))
+                consumed.append(m.range(at: 0))
+            }
+            text = removing(consumed, from: text)
+        }
+
+        if times.isEmpty, let regex = try? NSRegularExpression(pattern: #"\bat\s+([01]?\d|2[0-3])(:([0-5]\d))?\b"#) {
+            let matches = allMatches(regex, in: text)
+            var consumed: [NSRange] = []
+            let ns = text as NSString
+            for m in matches {
+                let h = Int(ns.substring(with: m.range(at: 1))) ?? 18
+                let min = m.range(at: 3).location != NSNotFound ? (Int(ns.substring(with: m.range(at: 3))) ?? 0) : 0
+                times.append(HabitTime(hour: h, minute: min))
+                consumed.append(m.range(at: 0))
+            }
+            text = removing(consumed, from: text)
+        }
+
+        if times.isEmpty {
             for (word, h, m) in namedTimes where text.contains(word) {
-                hour = h; minute = m
+                times.append(HabitTime(hour: h, minute: m))
                 text = text.replacingOccurrences(of: word, with: "")
-                break
             }
         }
 
-        if let range = matchedTimeRange, let swiftRange = Range(range, in: text) {
-            text.removeSubrange(swiftRange)
-        }
+        if times.isEmpty { times = [HabitTime(hour: 18, minute: 0)] }
 
         // --- whatever's left becomes the name ---
-        let stopwords: Set<String> = ["every", "each", "on", "at"]
         let words = text.split(separator: " ")
             .map { $0.trimmingCharacters(in: .punctuationCharacters) }
             .filter { !$0.isEmpty && !stopwords.contains($0) }
@@ -233,7 +314,24 @@ enum ReminderParser {
         if name.isEmpty { name = "New Reminder" }
         name = name.prefix(1).uppercased() + name.dropFirst()
 
-        return Habit(name: name, days: days, times: [HabitTime(hour: hour, minute: minute)])
+        return Habit(name: name, days: days, times: times)
+    }
+
+    private static func allMatches(_ regex: NSRegularExpression, in text: String) -> [NSTextCheckingResult] {
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    }
+
+    // Removes every given range from `text`, in reverse order so earlier
+    // ranges stay valid as later ones are deleted.
+    private static func removing(_ ranges: [NSRange], from text: String) -> String {
+        var result = text
+        for range in ranges.sorted(by: { $0.location > $1.location }) {
+            if let swiftRange = Range(range, in: result) {
+                result.removeSubrange(swiftRange)
+            }
+        }
+        return result
     }
 }
 
