@@ -354,6 +354,7 @@ private struct HabitCard: View {
 private struct QuickAddSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var isThinking = false
     let accent: Color
     let onCreate: (Habit) -> Void
 
@@ -388,19 +389,29 @@ private struct QuickAddSheet: View {
                     Spacer()
 
                     Button {
-                        let draft = ReminderParser.parse(text)
-                        onCreate(draft)
-                        dismiss()
+                        isThinking = true
+                        Task {
+                            let draft = await SmartReminderParser.parse(text)
+                            isThinking = false
+                            onCreate(draft)
+                            dismiss()
+                        }
                     } label: {
-                        Text("Continue")
-                            .font(.headline)
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(16)
-                            .background(accent, in: RoundedRectangle(cornerRadius: 16))
+                        HStack(spacing: 8) {
+                            if isThinking {
+                                ProgressView()
+                                    .tint(.black)
+                            }
+                            Text(isThinking ? "Thinking…" : "Continue")
+                                .font(.headline)
+                                .foregroundStyle(.black)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(16)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 16))
                     }
                     .buttonStyle(.plain)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isThinking)
                     .opacity(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
                 }
                 .padding(20)

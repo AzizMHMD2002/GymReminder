@@ -40,6 +40,13 @@ targets:
     dependencies:
       - target: GymWidgetExtension
         embed: true
+      # Weak-linked: the app's deployment target is iOS 17, but this
+      # framework only exists on iOS 26+. Weak linking means the app still
+      # launches fine on older iOS versions — SmartReminderParser just
+      # checks availability at runtime and falls back to the rule-based
+      # parser when the symbols aren't there.
+      - sdk: FoundationModels.framework
+        weak: true
 
   GymWidgetExtension:
     type: app-extension
